@@ -1,1 +1,16 @@
 store_id,product_id,current_stock,predicted_demand,recommended_order_quantity,reason
+S001,P001,45,148,0,Transfer 123 units from S002
+S002,P001,350,167,0,Stock is sufficient; surplus retained
+S003,P001,55,131,56,Transfer 40 units from S002; Order 56 additional units
+S001,P002,300,88,0,71 units available as transferable surplus
+S002,P002,40,101,0,Transfer 76 units from S001
+S003,P002,45,80,0,Transfer 50 units from S001
+S001,P003,50,59,0,Transfer 19 units from S003
+S002,P003,60,69,0,Transfer 19 units from S003
+S003,P003,320,51,0,221 units available as transferable surplus
+S001,P004,45,109,0,Transfer 82 units from S002
+S002,P004,280,124,0,Stock is sufficient; surplus retained
+S003,P004,50,101,13,Transfer 56 units from S002; Order 13 additional units
+S001,P005,260,71,0,95 units available as transferable surplus
+S002,P005,45,85,0,Transfer 52 units from S001
+S003,P005,50,68,0,Transfer 30 units from S001

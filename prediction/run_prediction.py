@@ -17,8 +17,11 @@ from prediction.predict_demand import generate_predictions
 def main():
 
     # Load synthetic test data
-    test_file = Path(__file__).resolve().parent / "tests" / "test_sales.csv"
-    df = load_sales_data(test_file)
+    # Load demonstration sales data
+    BASE_DIR = Path(__file__).resolve().parent.parent
+    sales_file = BASE_DIR / "shared_data" / "sales.csv"
+
+    df = load_sales_data(sales_file)
     df = preprocess_data(df)
 
     # Generate features
@@ -40,13 +43,13 @@ def main():
    
 
     # Generate future predictions
-    test_output = Path(__file__).resolve().parent / "tests" / "test_predictions.csv"
+    forecast_output = BASE_DIR / "shared_data" / "predictions.csv"
 
     forecast_df = generate_predictions(
     df,
     results,
     forecast_days=7,
-    output_file=test_output
+    output_file=forecast_output
 )
 
     visualize_forecasts(forecast_df)

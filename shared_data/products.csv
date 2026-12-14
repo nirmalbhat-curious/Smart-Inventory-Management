@@ -1,1 +1,6 @@
 product_id,product_name,category,unit_price,reorder_level
+P001,Rice,Groceries,60.0,20
+P002,Cooking Oil,Groceries,140.0,15
+P003,Sugar,Groceries,45.0,10
+P004,Wheat Flour,Groceries,50.0,18
+P005,Tea,Beverages,120.0,12
