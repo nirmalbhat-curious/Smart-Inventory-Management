@@ -13,6 +13,108 @@ RECOMMENDATIONS_FILE = DATA_DIR / "recommendations.csv"
 
 STORES = ["S001", "S002", "S003"]
 
+def validate_data(products, inventory, sales, predictions):
+    """Validate all input datasets."""
+
+    required_columns = {
+        "products": [
+            "product_id", "product_name", "category",
+            "unit_price", "reorder_level"
+        ],
+        "inventory": [
+            "store_id", "product_id", "quantity"
+        ],
+        "sales": [
+            "date", "store_id", "product_id",
+            "units_sold", "selling_price"
+        ],
+        "predictions": [
+            "forecast_date", "store_id",
+            "product_id", "predicted_units"
+        ]
+    }
+
+    datasets = {
+        "products": products,
+        "inventory": inventory,
+        "sales": sales,
+        "predictions": predictions
+    }
+
+    # Check required columns.
+    for name, df in datasets.items():
+        missing = set(required_columns[name]) - set(df.columns)
+
+        if missing:
+            raise ValueError(
+                f"{name}.csv is missing columns: {sorted(missing)}"
+            )
+
+    # Check empty datasets.
+    if products.empty:
+        raise ValueError("Product data is empty.")
+
+    if inventory.empty:
+        raise ValueError("Inventory data is empty.")
+
+    if predictions.empty:
+        raise ValueError("Prediction data is empty.")
+
+    # Check duplicate entries.
+    if products["product_id"].duplicated().any():
+        raise ValueError("Duplicate product IDs found.")
+
+    if inventory.duplicated(
+        subset=["store_id", "product_id"]
+    ).any():
+        raise ValueError("Duplicate inventory entries found.")
+
+    # Check product IDs.
+    valid_products = set(products["product_id"])
+
+    if not set(inventory["product_id"]).issubset(valid_products):
+        raise ValueError("Unknown product IDs in inventory.")
+
+    if not set(predictions["product_id"]).issubset(valid_products):
+        raise ValueError("Unknown product IDs in predictions.")
+
+    if not set(sales["product_id"]).issubset(valid_products):
+        raise ValueError("Unknown product IDs in sales.")
+
+    # Check store IDs.
+    for name in ["inventory", "predictions", "sales"]:
+        if not datasets[name]["store_id"].isin(STORES).all():
+            raise ValueError(f"Unknown store IDs in {name}.csv.")
+
+    # Check numerical values.
+    numeric_checks = {
+        "inventory": ["quantity"],
+        "predictions": ["predicted_units"],
+        "products": ["unit_price", "reorder_level"],
+        "sales": ["units_sold", "selling_price"]
+    }
+
+    for name, columns in numeric_checks.items():
+        for column in columns:
+            values = pd.to_numeric(
+                datasets[name][column], errors="coerce"
+            )
+
+            if values.isna().any():
+                raise ValueError(
+                    f"Invalid numerical values in {name}.{column}."
+                )
+
+            if not values.map(math.isfinite).all():
+                raise ValueError(
+                    f"Non-finite values in {name}.{column}."
+                )
+
+            if (values < 0).any():
+                raise ValueError(
+                    f"Negative values in {name}.{column}."
+                )
+
 OUTPUT_COLUMNS = [
     "store_id",
     "product_id",
@@ -53,19 +155,24 @@ def generate_recommendations():
 
     products, inventory, sales, predictions = load_data()
 
-    # Check whether input data contains required columns.
-    if inventory.empty or products.empty:
-        raise ValueError("Product or inventory data is empty.")
+    validate_data(products, inventory, sales, predictions)
 
-    if predictions.empty:
-        raise ValueError("Prediction data is empty.")
+    # Ensure every store-product combination has a prediction.
+    expected_pairs = pd.MultiIndex.from_product(
+        [STORES, products["product_id"]]
+    )
 
-    # Validate numerical values.
-    if (inventory["quantity"] < 0).any():
-        raise ValueError("Inventory cannot contain negative quantities.")
+    actual_pairs = pd.MultiIndex.from_frame(
+        predictions[["store_id", "product_id"]].drop_duplicates()
+    )
 
-    if (predictions["predicted_units"] < 0).any():
-        raise ValueError("Predicted demand cannot be negative.")
+    missing_pairs = expected_pairs.difference(actual_pairs)
+
+    if len(missing_pairs) > 0:
+        raise ValueError(
+            f"Missing predictions for store-product combinations: "
+            f"{list(missing_pairs)}"
+        )
 
     # Calculate total predicted demand for each store and product.
     demand = predictions.groupby(
@@ -78,16 +185,36 @@ def generate_recommendations():
         inplace=True
     )
 
-    # Combine product, inventory and prediction information.
-    data = inventory.merge(products, on="product_id", how="left")
+    # Create every possible store-product combination.
+    store_products = pd.MultiIndex.from_product(
+        [STORES, products["product_id"]],
+        names=["store_id", "product_id"]
+    ).to_frame(index=False)
 
+    # Attach inventory information.
+    data = store_products.merge(
+        inventory,
+        on=["store_id", "product_id"],
+        how="left"
+    )
+
+    # Missing inventory means zero available stock.
+    data["quantity"] = data["quantity"].fillna(0)
+
+    # Attach product information.
+    data = data.merge(
+        products,
+        on="product_id",
+        how="left"
+    )
+
+    # Attach predicted demand.
     data = data.merge(
         demand,
         on=["store_id", "product_id"],
         how="left"
     )
 
-    data["predicted_demand"] = data["predicted_demand"].fillna(0)
 
     # Safety buffer is based on the product's reorder level.
     data["target_stock"] = (
@@ -122,9 +249,22 @@ def generate_recommendations():
             product_data["shortage"] > 0
         ].copy()
 
+        # Prioritise stores with the largest shortages.
+        receivers = receivers.sort_values(
+            by=["shortage", "store_id"],
+            ascending=[False, True]
+        )
+
+        # Prioritise donors with the largest surplus.
+        donors = donors.sort_values(
+            by=["surplus", "store_id"],
+            ascending=[False, True]
+        )
+
         # Allocate available surplus without compromising
         # the source store's predicted demand or safety buffer.
         transfers = {}
+        outgoing_transfers = {}
 
         for _, receiver in receivers.iterrows():
 
@@ -150,6 +290,12 @@ def generate_recommendations():
                     transfers.setdefault(
                         receiver["store_id"], []
                     ).append((donor_store, transfer_quantity))
+
+                    outgoing_transfers.setdefault(
+                        donor_store, []
+                    ).append(
+                        (receiver["store_id"], transfer_quantity)
+                    )
 
                     donors.loc[
                         donor_index, "surplus"
@@ -181,6 +327,14 @@ def generate_recommendations():
 
             reasons = []
 
+            sent = outgoing_transfers.get(store_id, [])
+
+            if sent:
+                for destination, quantity in sent:
+                    reasons.append(
+                        f"Transfer {quantity} units to {destination}"
+                    )
+
             if received:
                 for source, quantity in received:
                     reasons.append(
@@ -203,10 +357,21 @@ def generate_recommendations():
                 )
 
             if not reasons:
-                if current_stock > row["target_stock"]:
-                    reasons.append("Stock is sufficient; surplus retained")
+                if current_stock > row["target_stock"] and not sent:
+                    reasons.append(
+                        f"Stock is sufficient; {int(current_stock - row['target_stock'])} "
+                        "units retained as surplus"
+                    )
+
+                elif current_stock == row["target_stock"]:
+                    reasons.append(
+                        "Stock exactly meets predicted demand and safety requirements"
+                    )
+
                 else:
-                    reasons.append("Stock is sufficient for predicted demand")
+                    reasons.append(
+                        "Stock is sufficient for current projected requirements"
+                    )
 
             results.append({
                 "store_id": store_id,
@@ -236,6 +401,8 @@ def export_recommendations():
     )
 
     return recommendations
+
+
 
 
 if __name__ == "__main__":
