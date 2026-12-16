@@ -124,6 +124,97 @@ class TestRecommendationEngine(unittest.TestCase):
             s002["recommended_order_quantity"], 0
         )
 
+    def test_missing_inventory_entry(self):
+        inventory = pd.read_csv(engine.INVENTORY_FILE)
+
+        inventory = inventory[
+            inventory["store_id"] != "S003"
+        ]
+
+        inventory.to_csv(engine.INVENTORY_FILE, index=False)
+
+        result = engine.generate_recommendations()
+
+        s003 = result[result["store_id"] == "S003"].iloc[0]
+
+        self.assertEqual(s003["current_stock"], 0)
+        self.assertEqual(len(result), 3)
+
+    def test_all_stores_receive_recommendations(self):
+        result = engine.generate_recommendations()
+
+        self.assertEqual(
+            set(result["store_id"]),
+            {"S001", "S002", "S003"}
+        )
+
+    def test_unknown_product_validation(self):
+        inventory = pd.read_csv(engine.INVENTORY_FILE)
+
+        inventory.loc[0, "product_id"] = "P999"
+
+        inventory.to_csv(engine.INVENTORY_FILE, index=False)
+
+        with self.assertRaises(ValueError):
+            engine.generate_recommendations()
+
+    def test_invalid_prediction_validation(self):
+        predictions = pd.read_csv(engine.PREDICTIONS_FILE)
+
+        predictions["predicted_units"] = (
+            predictions["predicted_units"].astype(str)
+        )
+        
+        predictions.loc[0, "predicted_units"] = "invalid"
+
+        predictions.to_csv(engine.PREDICTIONS_FILE, index=False)
+
+        with self.assertRaises(ValueError):
+            engine.generate_recommendations()
+
+    def test_missing_prediction_validation(self):
+        predictions = pd.read_csv(engine.PREDICTIONS_FILE)
+
+        predictions = predictions[
+            predictions["store_id"] != "S003"
+        ]
+
+        predictions.to_csv(
+            engine.PREDICTIONS_FILE,
+            index=False
+        )
+
+        with self.assertRaises(ValueError):
+            engine.generate_recommendations()
+
+    def test_transfer_explained_for_both_stores(self):
+        result = engine.generate_recommendations()
+
+        donor = result[
+            result["store_id"] == "S001"
+        ].iloc[0]
+
+        receiver = result[
+            result["store_id"] == "S002"
+        ].iloc[0]
+
+        self.assertIn("Transfer", donor["reason"])
+        self.assertIn("S002", donor["reason"])
+
+        self.assertIn("Transfer", receiver["reason"])
+        self.assertIn("S001", receiver["reason"])
+
+    def test_unknown_sales_product_validation(self):
+        sales = pd.read_csv(engine.SALES_FILE)
+
+        sales.loc[0] = [
+            "2026-12-14", "S001", "P999", 10, 50
+        ]
+
+        sales.to_csv(engine.SALES_FILE, index=False)
+
+        with self.assertRaises(ValueError):
+            engine.generate_recommendations()
 
 if __name__ == "__main__":
     unittest.main()
