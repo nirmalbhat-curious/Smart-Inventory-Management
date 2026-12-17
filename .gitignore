@@ -21,3 +21,9 @@ Thumbs.db
 # Temporary files
 *.log
 *.tmp
+
+# Generated prediction data
+shared_data/predictions.csv
+
+# Generated visualisations and reports
+visualisations/
