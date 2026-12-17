@@ -36,10 +36,28 @@ def load_sales_data(file_path=None):
 def preprocess_data(df):
     """Clean and prepare sales data."""
 
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Input must be a pandas DataFrame.")
+
     df = df.copy()
 
     if df.empty:
         raise ValueError("Sales dataset is empty.")
+
+    required_columns = [
+        "date",
+        "store_id",
+        "product_id",
+        "units_sold",
+        "selling_price"
+    ]
+
+    missing_columns = [
+        col for col in required_columns if col not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(f"Missing columns: {missing_columns}")
 
     # Convert date column
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
@@ -53,11 +71,27 @@ def preprocess_data(df):
         df["selling_price"], errors="coerce"
     )
 
-    # Remove rows with missing essential information
+    # Remove missing essential information
     df.dropna(
         subset=["date", "store_id", "product_id", "units_sold"],
         inplace=True
     )
+
+    # Remove empty store and product IDs
+    df = df[
+        (df["store_id"].astype(str).str.strip() != "") &
+        (df["product_id"].astype(str).str.strip() != "")
+    ]
+
+    # Remove infinite numerical values
+    df = df[
+        df["units_sold"].apply(lambda x: pd.notna(x) and abs(x) != float("inf"))
+    ]
+
+    df = df[
+        df["selling_price"].isna() |
+        df["selling_price"].apply(lambda x: abs(x) != float("inf"))
+    ]
 
     # Remove duplicate records
     df.drop_duplicates(
@@ -78,6 +112,8 @@ def preprocess_data(df):
     df.reset_index(drop=True, inplace=True)
 
     if df.empty:
-        raise ValueError("No valid sales records available after preprocessing.")
+        raise ValueError(
+            "No valid sales records available after preprocessing."
+        )
 
     return df

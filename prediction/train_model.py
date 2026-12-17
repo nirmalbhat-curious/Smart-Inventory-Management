@@ -27,12 +27,45 @@ CATEGORICAL_FEATURES = [
 def train_models(df):
     """Train Linear Regression and Random Forest models."""
 
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Input must be a pandas DataFrame.")
+
     df = df.copy()
 
-    df["date"] = pd.to_datetime(df["date"])
+    required_columns = (
+        ["date", "units_sold"] +
+        NUMERIC_FEATURES +
+        CATEGORICAL_FEATURES
+    )
 
-    # Remove rows without a target or valid date
+    missing_columns = [
+        col for col in required_columns if col not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(f"Missing columns: {missing_columns}")
+
+    if df.empty:
+        raise ValueError("Training dataset is empty.")
+
+    # Convert date and target columns
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["units_sold"] = pd.to_numeric(
+        df["units_sold"], errors="coerce"
+    )
+
+    # Remove rows with invalid dates or targets
     df.dropna(subset=["date", "units_sold"], inplace=True)
+
+    # Remove invalid target values
+    df = df[
+        (df["units_sold"] >= 0) &
+        (df["units_sold"] != float("inf")) &
+        (df["units_sold"] != float("-inf"))
+    ]
+
+    if df.empty:
+        raise ValueError("No valid training records available.")
 
     # Select features and target
     features = NUMERIC_FEATURES + CATEGORICAL_FEATURES
@@ -53,7 +86,6 @@ def train_models(df):
 
     train_mask = df["date"] < split_date
     test_mask = df["date"] >= split_date
-
 
     X_train = X.loc[train_mask]
     X_test = X.loc[test_mask]
@@ -80,7 +112,6 @@ def train_models(df):
     # Define models
     models = {
         "Linear Regression": LinearRegression(),
-
         "Random Forest": RandomForestRegressor(
             n_estimators=200,
             random_state=42
