@@ -13,6 +13,14 @@ class TestSalesManager(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.original_file = sales_manager.SALES_FILE
 
+        self.original_inventory_file = (
+            sales_manager.inventory_manager.INVENTORY_FILE
+        )
+
+        self.original_products_file = (
+            sales_manager.inventory_manager.PRODUCTS_FILE
+        )
+
         sales_manager.SALES_FILE = Path(self.temp_dir.name) / "sales.csv"
 
         pd.DataFrame(columns=[
@@ -23,9 +31,58 @@ class TestSalesManager(unittest.TestCase):
             "selling_price"
         ]).to_csv(sales_manager.SALES_FILE, index=False)
 
+        sales_manager.inventory_manager.PRODUCTS_FILE = (
+            Path(self.temp_dir.name) / "products.csv"
+        )
+
+        products_data = pd.DataFrame([
+            {
+                "product_id": f"P{i:03d}",
+                "product_name": f"Product {i}",
+                "category": "Test",
+                "unit_price": 100,
+                "reorder_level": 10
+            }
+            for i in range(1, 6)
+        ])
+
+        products_data.to_csv(
+            sales_manager.inventory_manager.PRODUCTS_FILE,
+            index=False
+        )
+
+        sales_manager.inventory_manager.INVENTORY_FILE = (
+            Path(self.temp_dir.name) / "inventory.csv"
+        )
+
+        # Give every store-product combination sufficient test stock.
+        inventory_data = pd.DataFrame([
+            {
+                "store_id": store,
+                "product_id": product,
+                "quantity": 1000
+            }
+            for store in ["S001", "S002", "S003"]
+            for product in ["P001", "P002", "P003", "P004", "P005"]
+        ])
+
+        inventory_data.to_csv(
+            sales_manager.inventory_manager.INVENTORY_FILE,
+            index=False
+        )
+
+
     def tearDown(self):
         sales_manager.SALES_FILE = self.original_file
         self.temp_dir.cleanup()
+
+        sales_manager.inventory_manager.INVENTORY_FILE = (
+            self.original_inventory_file
+        )
+
+        sales_manager.inventory_manager.PRODUCTS_FILE = (
+            self.original_products_file
+        )
 
     def test_record_sale(self):
         sales_manager.record_sale(
@@ -308,6 +365,51 @@ class TestSalesManager(unittest.TestCase):
     def test_invalid_store_sales_summary(self):
         with self.assertRaises(ValueError):
             sales_manager.get_store_sales_summary("S999")
+
+    def test_record_sale_deducts_inventory(self):
+        sales_manager.record_sale(
+            "2026-12-14", "S001", "P001", 5, 100
+        )
+
+        inventory = sales_manager.inventory_manager.load_inventory()
+
+        stock = inventory.loc[
+            (inventory["store_id"] == "S001") &
+            (inventory["product_id"] == "P001"),
+            "quantity"
+        ].iloc[0]
+
+        self.assertEqual(stock, 995)
+
+    def test_insufficient_stock_rejects_sale(self):
+        inventory_file = (
+            sales_manager.inventory_manager.INVENTORY_FILE
+        )
+
+        inventory = pd.read_csv(inventory_file)
+
+        mask = (
+            (inventory["store_id"] == "S001") &
+            (inventory["product_id"] == "P001")
+        )
+
+        inventory.loc[mask, "quantity"] = 2
+        inventory.to_csv(inventory_file, index=False)
+
+        with self.assertRaises(ValueError):
+            sales_manager.record_sale(
+                "2026-12-14", "S001", "P001", 5, 100
+            )
+
+        self.assertTrue(
+            sales_manager.view_sales_history().empty
+        )
+
+        inventory = pd.read_csv(inventory_file)
+
+        remaining_stock = inventory.loc[mask, "quantity"].iloc[0]
+
+        self.assertEqual(remaining_stock, 2)
 
 
 

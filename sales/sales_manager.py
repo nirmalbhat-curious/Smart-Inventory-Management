@@ -2,6 +2,7 @@ import math
 import pandas as pd
 from pathlib import Path
 import numpy as np
+from inventory import inventory_manager
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -40,16 +41,17 @@ def load_sales():
 
 
 def record_sale(date, store_id, product_id, units_sold, selling_price):
-    """Record a sale and combine it with any sale for the same day,
-    store and product.
-    """
+    """Record a sale and automatically update inventory."""
 
+    # Validate store
     if store_id not in VALID_STORES:
         raise ValueError("Invalid store ID.")
 
+    # Validate product ID
     if not isinstance(product_id, str) or not product_id.strip():
         raise ValueError("Product ID cannot be empty.")
 
+    # Validate quantity
     if (
         not isinstance(units_sold, (int, np.integer))
         or isinstance(units_sold, bool)
@@ -57,21 +59,44 @@ def record_sale(date, store_id, product_id, units_sold, selling_price):
     ):
         raise ValueError("Units sold must be a positive integer.")
 
+    # Validate selling price
     try:
         selling_price = float(selling_price)
     except (ValueError, TypeError):
         raise ValueError("Selling price must be a valid number.")
 
-
     if not math.isfinite(selling_price) or selling_price <= 0:
         raise ValueError("Selling price must be positive and finite.")
 
+    # Validate date
     try:
         date = pd.to_datetime(date).strftime("%Y-%m-%d")
     except (ValueError, TypeError):
         raise ValueError("Invalid date.")
 
+    # Check available inventory
+    inventory = inventory_manager.load_inventory()
+
+    record = (
+        (inventory["store_id"] == store_id) &
+        (inventory["product_id"] == product_id)
+    )
+
+    if inventory[record].shape[0] > 1:
+        raise ValueError("Duplicate inventory records found.")
+
+    available_stock = (
+        inventory.loc[record, "quantity"].iloc[0]
+        if record.any()
+        else 0
+    )
+
+    if available_stock < units_sold:
+        raise ValueError("Insufficient stock.")
+
+    # Load existing sales
     sales = load_sales()
+    original_inventory = inventory.copy()
 
     new_sale = pd.DataFrame([{
         "date": date,
@@ -86,10 +111,9 @@ def record_sale(date, store_id, product_id, units_sold, selling_price):
     else:
         sales = pd.concat([sales, new_sale], ignore_index=True)
 
-    # Calculate revenue before combining records.
+    # Combine same-day sales
     sales["revenue"] = sales["units_sold"] * sales["selling_price"]
 
-    # Combine sales with the same date, store and product.
     sales = sales.groupby(
         ["date", "store_id", "product_id"],
         as_index=False
@@ -98,15 +122,29 @@ def record_sale(date, store_id, product_id, units_sold, selling_price):
         "revenue": "sum"
     })
 
-    # Calculate weighted average selling price.
+    # Calculate weighted average selling price
     sales["selling_price"] = (
         sales["revenue"] / sales["units_sold"]
     )
 
     sales = sales[COLUMNS]
 
-    sales.to_csv(SALES_FILE, index=False)
+    # Deduct inventory
+    inventory_manager.update_stock(
+        store_id,
+        product_id,
+        -units_sold
+    )
 
+    # Save sales; restore inventory if saving fails
+    try:
+        sales.to_csv(SALES_FILE, index=False)
+    except Exception:
+        original_inventory.to_csv(
+            inventory_manager.INVENTORY_FILE,
+            index=False
+        )
+        raise
 
 def view_sales_history():
     """Return the complete sales history."""
