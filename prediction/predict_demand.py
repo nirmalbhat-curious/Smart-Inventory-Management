@@ -25,25 +25,83 @@ FEATURES = [
 def generate_predictions(df, results, forecast_days=7, output_file=None):
     """Generate future demand predictions for every store and product."""
 
-    if not results:
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Input must be a pandas DataFrame.")
+
+    if not isinstance(results, dict) or not results:
         raise ValueError("No trained models available.")
 
-    if isinstance(forecast_days, bool) or not isinstance(forecast_days, int) or forecast_days <= 0:
+    if (
+        isinstance(forecast_days, bool)
+        or not isinstance(forecast_days, int)
+        or forecast_days <= 0
+    ):
         raise ValueError("forecast_days must be a positive integer.")
 
+    # Validate required columns
+    required_columns = [
+        "date", "store_id", "product_id", "units_sold"
+    ]
+
+    missing_columns = [
+        col for col in required_columns if col not in df.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(f"Missing columns: {missing_columns}")
+
     df = df.copy()
-    df["date"] = pd.to_datetime(df["date"])
+
+    if df.empty:
+        raise ValueError("Sales dataset is empty.")
+
+    # Convert and validate data
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["units_sold"] = pd.to_numeric(
+        df["units_sold"], errors="coerce"
+    )
+
+    df.dropna(
+        subset=["date", "store_id", "product_id", "units_sold"],
+        inplace=True
+    )
+
+    df = df[
+        np.isfinite(df["units_sold"]) &
+        (df["units_sold"] >= 0)
+    ]
+
+    if df.empty:
+        raise ValueError("No valid sales records available.")
+
+    # Validate model evaluation results and calculate MAE
+    model_errors = {}
+
+    for name, result in results.items():
+
+        if not isinstance(result, dict):
+            raise ValueError(f"Invalid results for model: {name}")
+
+        if not all(
+            key in result for key in ["model", "y_test", "predictions"]
+        ):
+            raise ValueError(f"Incomplete results for model: {name}")
+
+        actual = np.asarray(result["y_test"])
+        predicted = np.asarray(result["predictions"])
+
+        if (
+            actual.size == 0
+            or actual.shape != predicted.shape
+            or not np.isfinite(actual).all()
+            or not np.isfinite(predicted).all()
+        ):
+            raise ValueError(f"Invalid evaluation data for model: {name}")
+
+        model_errors[name] = np.mean(np.abs(actual - predicted))
 
     # Select the model with the lowest MAE
-    best_name = min(
-        results,
-        key=lambda name: np.mean(
-            np.abs(
-                results[name]["y_test"] -
-                results[name]["predictions"]
-            )
-        )
-    )
+    best_name = min(model_errors, key=model_errors.get)
 
     print(f"\nSelected model: {best_name}")
 
@@ -51,9 +109,15 @@ def generate_predictions(df, results, forecast_days=7, output_file=None):
     best_model = clone(results[best_name]["model"])
 
     featured_df = create_features(df)
+
     featured_df = featured_df.dropna(
         subset=["lag_1", "rolling_mean_3"]
     )
+
+    if featured_df.empty:
+        raise ValueError(
+            "Insufficient historical data to train forecasting model."
+        )
 
     X = featured_df[FEATURES]
     y = featured_df["units_sold"]
@@ -76,7 +140,6 @@ def generate_predictions(df, results, forecast_days=7, output_file=None):
 
             forecast_date = last_date + pd.Timedelta(days=day)
 
-            # Create features from historical and predicted sales
             row = {
                 "day_of_week": forecast_date.dayofweek,
                 "month": forecast_date.month,
@@ -98,7 +161,6 @@ def generate_predictions(df, results, forecast_days=7, output_file=None):
 
             predicted_units = best_model.predict(input_data)[0]
 
-            # Demand cannot be negative
             predicted_units = max(0, round(predicted_units))
 
             predictions.append({
